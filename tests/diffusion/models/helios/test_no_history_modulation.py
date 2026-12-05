@@ -31,6 +31,7 @@ BATCH, SEQ, DIM, HEADS = 2, 6, 32, 4
 def model_parallel(monkeypatch):
     """One-rank gloo group plus a platform-agnostic SDPA attention backend."""
     from vllm_omni.diffusion.attention.backends.registry import DiffusionAttentionBackendEnum
+    from vllm_omni.diffusion.attention.selector import _cached_get_backend_cls
     from vllm_omni.platforms import current_omni_platform
 
     platform_cls = type(current_omni_platform)
@@ -47,8 +48,18 @@ def model_parallel(monkeypatch):
     # vLLM platform, so pretend CUDA — torch SDPA handles CPU tensors fine.
     monkeypatch.setattr(platform_cls, "is_cuda", classmethod(lambda cls: True))
 
+    # Backend class resolution is cached per (backend, head size) in
+    # _cached_get_backend_cls, so a FLASH_ATTN entry cached by an earlier test
+    # in the same xdist worker would silently bypass the TORCH_SDPA override
+    # above. The block would then run FlashAttentionImpl, whose dense path
+    # calls _vllm_fa2_C::varlen_fwd on CPU tensors -- an op with no CPU
+    # backend (#11724). Clear the cache so the override takes effect, and
+    # again on teardown so no SDPA entry leaks into later tests.
+    _cached_get_backend_cls.cache_clear()
+
     if parallel_state.model_parallel_is_initialized():
         yield
+        _cached_get_backend_cls.cache_clear()
         return
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -61,6 +72,7 @@ def model_parallel(monkeypatch):
     try:
         yield
     finally:
+        _cached_get_backend_cls.cache_clear()
         parallel_state.destroy_model_parallel()
         parallel_state.destroy_distributed_environment()
 

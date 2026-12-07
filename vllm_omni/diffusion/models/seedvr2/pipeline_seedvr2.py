@@ -140,6 +140,26 @@ def read_video(
         raise OmniClientError(f"Cannot decode SeedVR2 input video: {exc.strerror}") from exc
 
 
+def _orient_frame(frame: av.VideoFrame) -> np.ndarray:
+    """Decode a frame to RGB and apply its display rotation.
+
+    PyAV hands back coded pixels, but phones store portrait clips landscape
+    with a display matrix, so the array must be rotated to display
+    orientation before anything sizes or compares it. The rotation is the
+    display-matrix angle in degrees, counter-clockwise, so ``np.rot90`` takes
+    ``rotation // 90`` as its quarter-turn count (verified against ffmpeg
+    autorotate for -90, 90 and 180). Non-quarter-turn angles do not occur in
+    real files and are left unrotated. ``np.rot90`` returns a view with
+    negative strides, which ``torch.from_numpy`` rejects, so the rotated
+    array is made contiguous.
+    """
+    array = frame.to_ndarray(format="rgb24")
+    rotation = frame.rotation
+    if rotation and rotation % 90 == 0:
+        array = np.ascontiguousarray(np.rot90(array, k=rotation // 90))
+    return array
+
+
 def _read_video(path: str | Path, frame_pixels: int, clip_pixels: int) -> tuple[torch.Tensor, SourceVideo]:
     with av.open(str(path)) as container:
         if not container.streams.video:
@@ -160,7 +180,7 @@ def _read_video(path: str | Path, frame_pixels: int, clip_pixels: int) -> tuple[
             validate_clip_size(len(frames) + 1, frame.height, frame.width, frame_pixels, clip_pixels)
             if frame.pts is None:
                 raise OmniClientError("SeedVR2 input video is missing frame timestamps")
-            frames.append(torch.from_numpy(frame.to_ndarray(format="rgb24")))
+            frames.append(torch.from_numpy(_orient_frame(frame)))
             pts.append(frame.pts)
         if not frames:
             raise OmniClientError("SeedVR2 input video contains no decoded frames")

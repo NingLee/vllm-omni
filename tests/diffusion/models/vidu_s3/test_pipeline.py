@@ -2560,13 +2560,9 @@ def test_cpu_refiner_affine_fallback_matches_formula():
     torch.testing.assert_close(out, expected, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize(("rocm", "expected"), [(True, False), (False, True)], ids=["rocm", "non_rocm"])
-def test_dac_audio_vae_encode_disables_miopen_on_rocm(tmp_path, monkeypatch, rocm: bool, expected: bool) -> None:
-    import json
-
+def _tiny_cpu_dac(tmp_path):
     from safetensors.torch import save_file
 
-    import vllm_omni.diffusion.models.vidu_s3.conditioning as conditioning
     from vllm_omni.diffusion.models.vidu_s3.conditioning import DacAudioVAE, DACEncoderWrapper
 
     enc_cfg = {"in_channels": 2, "latent_dim": 128, "d_model": 16, "strides": [4, 5, 6, 8]}
@@ -2587,8 +2583,19 @@ def test_dac_audio_vae_encode_disables_miopen_on_rocm(tmp_path, monkeypatch, roc
         {f"encoder.{k}": v.contiguous() for k, v in wrapper.state_dict().items()},
         str(tmp_path / "model.safetensors"),
     )
-    vae = DacAudioVAE(str(tmp_path), device="cpu")
-    monkeypatch.setattr(conditioning, "current_omni_platform", SimpleNamespace(is_rocm=lambda: rocm))
+    return DacAudioVAE(str(tmp_path), device="cpu")
+
+
+@pytest.mark.parametrize(("rocm", "expected"), [(True, False), (False, True)], ids=["rocm", "non_rocm"])
+def test_dac_audio_vae_encode_disables_miopen_on_rocm(tmp_path, monkeypatch, rocm: bool, expected: bool) -> None:
+    import vllm_omni.diffusion.models.vidu_s3.conditioning as conditioning
+
+    vae = _tiny_cpu_dac(tmp_path)
+    monkeypatch.setattr(
+        conditioning,
+        "current_omni_platform",
+        SimpleNamespace(is_rocm=lambda: rocm, is_npu=lambda: False),
+    )
 
     seen: list[bool] = []
     orig_forward = vae.encoder.forward
@@ -2603,6 +2610,32 @@ def test_dac_audio_vae_encode_disables_miopen_on_rocm(tmp_path, monkeypatch, roc
     assert out.shape[1] == 64
     assert seen == [expected and before]
     assert torch.backends.cudnn.enabled == before
+
+
+@pytest.mark.parametrize(("npu", "expected"), [(True, False), (False, True)], ids=["npu", "non_npu"])
+def test_dac_audio_vae_encode_disables_onednn_on_npu_cpu(tmp_path, monkeypatch, npu: bool, expected: bool) -> None:
+    import vllm_omni.diffusion.models.vidu_s3.conditioning as conditioning
+
+    vae = _tiny_cpu_dac(tmp_path)
+    monkeypatch.setattr(
+        conditioning,
+        "current_omni_platform",
+        SimpleNamespace(is_rocm=lambda: False, is_npu=lambda: npu),
+    )
+
+    seen: list[bool] = []
+    orig_forward = vae.encoder.forward
+
+    def _spy_forward(x: torch.Tensor) -> torch.Tensor:
+        seen.append(torch.backends.mkldnn.enabled)
+        return orig_forward(x)
+
+    monkeypatch.setattr(vae.encoder, "forward", _spy_forward)
+    before = torch.backends.mkldnn.enabled
+    out = vae.encode(torch.zeros((1, 2, 960), dtype=torch.float32))
+    assert out.shape[1] == 64
+    assert seen == [expected and before]
+    assert torch.backends.mkldnn.enabled == before
 
 
 def _tiny_vidu_wan_vae(*, dtype: torch.dtype = torch.bfloat16):

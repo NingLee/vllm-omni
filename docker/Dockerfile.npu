@@ -28,6 +28,19 @@ RUN export PIP_EXTRA_INDEX_URL="https://mirrors.huaweicloud.com/ascend/repos/pyp
     python3 -m pip install --no-cache-dir -U pip && \
     python3 -m pip install -v --no-cache-dir -r requirements/npu.txt --default-timeout=60
 
+# voxcpm (requirements/npu.txt) depends on torchcodec without a build
+# constraint, so pip selects the CUDA wheel on aarch64 and importing
+# torchcodec.decoders fails on libnvrtc.so.13 at startup. Replace it with
+# the CPU wheel from the PyTorch CPU index (keep the version in sync with
+# what voxcpm resolves) and smoke-test the import so a wrong wheel fails
+# the image build instead of the first serve.
+RUN python3 -m pip install -v --no-cache-dir --no-deps --force-reinstall \
+        --index-url https://download.pytorch.org/whl/cpu \
+        "torchcodec==1.0.0+cpu" \
+        --default-timeout=60 && \
+    TORCH_DEVICE_BACKEND_AUTOLOAD=0 \
+        python3 -c "from torchcodec.decoders import VideoDecoder"
+
 # Keep --no-deps so pip does not overwrite the Ascend torch build.
 RUN python3 -m pip install -v --no-cache-dir --no-deps \
         "step-audio2>=1.0.0" \

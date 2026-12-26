@@ -34,12 +34,12 @@ def _mot_rms_norm_kernel(
 
     if pid < M_text:
         # --- Text Path ---
-        row_idx = tl.load(text_indices_ptr + pid)
+        row_idx = tl.load(text_indices_ptr + pid).to(tl.int64)
         weight_ptr = text_weight_ptr
     else:
         # --- VAE Path ---
         vae_pid = pid - M_text
-        row_idx = tl.load(vae_indices_ptr + vae_pid)
+        row_idx = tl.load(vae_indices_ptr + vae_pid).to(tl.int64)
         weight_ptr = vae_weight_ptr
 
     row_start_ptr = input_ptr + row_idx * input_row_stride
@@ -99,11 +99,11 @@ def _mot_rms_norm_qk_kernel(
 
     # MoT Routing
     if pid_tok < M_text:
-        row_idx = tl.load(text_indices_ptr + pid_tok)
+        row_idx = tl.load(text_indices_ptr + pid_tok).to(tl.int64)
         weight_ptr = text_weight_ptr
     else:
         vae_pid = pid_tok - M_text
-        row_idx = tl.load(vae_indices_ptr + vae_pid)
+        row_idx = tl.load(vae_indices_ptr + vae_pid).to(tl.int64)
         weight_ptr = vae_weight_ptr
 
     dim_offsets = tl.arange(0, BLOCK_DIM)
